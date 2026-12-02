@@ -1,0 +1,12 @@
+{
+  "name": "compcompass",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Chrome extension: subject pin, comp picking, ARV and saved deals on Zillow",
+  "scripts": {
+    "test": "node --test test/unit.test.js",
+    "test:e2e": "node test/e2e.js",
+    "icons": "python3 tools/make_icons.py icons",
+    "zip": "rm -f dist/compcompass-v$npm_package_version.zip && mkdir -p dist && zip -r dist/compcompass-v$npm_package_version.zip manifest.json icons src README.md"
+  }
+}

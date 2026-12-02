@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "CompCompass — Comps, ARV & Deals for Zillow",
+  "short_name": "CompCompass",
+  "version": "1.0.0",
+  "description": "Pin a subject property on Zillow's map, pick comps from the map, get an adjusted ARV estimate, and save deals with comp reports.",
+  "permissions": ["storage", "unlimitedStorage"],
+  "background": { "service_worker": "src/background.js" },
+  "action": {
+    "default_title": "CompCompass",
+    "default_popup": "src/popup/popup.html",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+  },
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" },
+  "options_page": "src/dashboard/dashboard.html",
+  "content_scripts": [
+    {
+      "matches": ["https://www.zillow.com/*"],
+      "js": ["src/shared/normalize.js", "src/inject/hook.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": ["https://www.zillow.com/*"],
+      "js": [
+        "src/shared/format.js",
+        "src/shared/normalize.js",
+        "src/shared/calc.js",
+        "src/shared/store.js",
+        "src/content/panel.js",
+        "src/content/content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}
