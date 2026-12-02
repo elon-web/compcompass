@@ -69,6 +69,39 @@
     return ev ? { price: toNum(ev.price), date: toISODate(ev.date || ev.time) } : {};
   };
 
+  const DAY = 86400000;
+  /**
+   * The most recent sale cycle from Zillow's priceHistory:
+   *   listedDate  = when this sale's listing started ("Listed for sale"/"Relisted")
+   *   pendingDate = first "Pending sale"/"Contingent"/"Under contract" after listing
+   *   soldDate    = the closing date
+   * A cycle starts after the previous sale, or after a gap of more than 180 days
+   * following a "Listing removed" (a stale listing that was later re-listed).
+   */
+  function saleCycle(hist) {
+    if (!Array.isArray(hist) || !hist.length) return null;
+    const evs = hist
+      .map((h) => ({ ev: String((h && h.event) || ''), date: toISODate(h && (h.date || h.time)), price: toNum(h && h.price) }))
+      .filter((e) => e.date && !/rent/i.test(e.ev))
+      .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0)); // newest first
+    const soldIdx = evs.findIndex((e) => /^sold/i.test(e.ev));
+    if (soldIdx < 0) return { checked: true };
+    const sold = evs[soldIdx];
+    let listedDate = null;
+    let pendingDate = null;
+    let prevDate = sold.date;
+    for (let i = soldIdx + 1; i < evs.length; i++) {
+      const e = evs[i];
+      if (/^sold/i.test(e.ev)) break;
+      if (/listing removed/i.test(e.ev) && listedDate && (Date.parse(prevDate) - Date.parse(e.date)) / DAY > 180) break;
+      if (/listed for sale|relisted|coming soon/i.test(e.ev)) listedDate = e.date;
+      if (/pending|contingent|under contract/i.test(e.ev)) pendingDate = e.date; // keeps the earliest
+      prevDate = e.date;
+    }
+    if (pendingDate && listedDate && pendingDate < listedDate) pendingDate = null;
+    return { checked: true, listedDate, pendingDate, soldDate: sold.date, soldPrice: sold.price };
+  }
+
   /** Normalize one Zillow-shaped object. Returns null when it is not a property. */
   function normalize(o) {
     if (!o || typeof o !== 'object' || Array.isArray(o)) return null;
@@ -99,6 +132,9 @@
     const lastSold = toNum(first(o.lastSoldPrice, hi.lastSoldPrice));
     const soldPrice = status === 'sold' ? first(price, lastSold, hist.price) : first(lastSold, hist.price);
     const soldDate = toISODate(first(o.dateSold, hi.dateSold, o.lastSoldDate)) || hist.date || null;
+    const cycle = saleCycle(o.priceHistory);
+    // Use the history only if it describes the same sale (dates can differ by a day across time zones).
+    const cycleOk = !!(cycle && cycle.soldDate && (!soldDate || Math.abs(Date.parse(cycle.soldDate) - Date.parse(soldDate)) <= 5 * DAY));
 
     const facts = o.resoFacts || {};
     const sqft = toNum(first(o.livingArea, o.livingAreaValue, hi.livingArea, o.area, facts.livingArea));
@@ -134,6 +170,10 @@
       price,
       soldPrice: toNum(soldPrice),
       soldDate,
+      // Sale-cycle dates from listing history (only present on listing pages).
+      historyChecked: cycle ? true : null,
+      listedDate: cycleOk ? cycle.listedDate || null : null,
+      pendingDate: cycleOk ? cycle.pendingDate || null : null,
       beds,
       baths,
       sqft,
@@ -210,6 +250,7 @@
     return m ? m[1] : null;
   }
 
+  CCX.saleCycle = saleCycle;
   CCX.normalize = normalize;
   CCX.mergeRecord = merge;
   CCX.extractProperties = extractProperties;

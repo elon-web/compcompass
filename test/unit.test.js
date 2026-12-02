@@ -102,23 +102,77 @@ test('computeArv: $/sqft methods honor sqft override', () => {
   assert.equal(r.arv, 320000);
 });
 
-test('analyzeDeal: MAO, profit and BRRRR', () => {
-  const d = CCX.calc.analyzeDeal(subject, 300000, { rehabTier: 'moderate', rent: 2200 }, {});
-  assert.equal(d.rehab, 52500); // 1500 * 35
-  assert.equal(d.mao, 300000 * 0.7 - 52500);
-  assert.equal(d.maoAfterFee, d.mao - 10000);
-  assert.equal(d.buyClosing, 3600);
-  assert.equal(d.holding, 9000);
-  assert.equal(d.selling, 21000);
-  assert.equal(d.profit, 300000 - (180000 + 52500 + 3600 + 9000) - 21000);
-  assert.equal(d.noi, Math.round(2200 * 12 * 0.55));
-  assert.equal(d.refiLoan, 225000);
-  assert.equal(d.cashLeftIn, 180000 + 52500 + 3600 - 225000);
+test('saleCycle: list → pending → sold from priceHistory (newest first)', () => {
+  const hist = [
+    { event: 'Sold', date: '2026-10-01', price: 300000 },
+    { event: 'Pending sale', date: '2026-08-25', price: 310000 },
+    { event: 'Price change', date: '2026-08-10', price: 310000 },
+    { event: 'Listed for sale', date: '2026-07-20', price: 325000 },
+    { event: 'Sold', date: '2019-03-01', price: 180000 },
+    { event: 'Listed for sale', date: '2019-01-01', price: 185000 },
+  ];
+  const c = CCX.saleCycle(hist);
+  assert.equal(c.listedDate, '2026-07-20');
+  assert.equal(c.pendingDate, '2026-08-25');
+  assert.equal(c.soldDate, '2026-10-01');
 });
 
-test('analyzeDeal: manual rehab', () => {
-  const d = CCX.calc.analyzeDeal(subject, 300000, { rehabMode: 'manual', rehabManual: 40000 }, {});
-  assert.equal(d.rehab, 40000);
+test('saleCycle: fell-through contract keeps the first pending; rent events ignored', () => {
+  const hist = [
+    { event: 'Listed for rent', date: '2026-11-01', price: 2000 },
+    { event: 'Sold', date: '2026-09-30', price: 290000 },
+    { event: 'Pending sale', date: '2026-09-01' },
+    { event: 'Listed for sale', date: '2026-08-20' },
+    { event: 'Pending sale', date: '2026-08-01' },
+    { event: 'Listed for sale', date: '2026-07-01' },
+  ];
+  const c = CCX.saleCycle(hist);
+  assert.equal(c.listedDate, '2026-07-01');
+  assert.equal(c.pendingDate, '2026-08-01');
+});
+
+test('saleCycle: a long-removed old listing starts a new cycle', () => {
+  const c = CCX.saleCycle([
+    { event: 'Sold', date: '2026-10-01' },
+    { event: 'Listed for sale', date: '2026-09-01' },
+    { event: 'Listing removed', date: '2025-01-01' },
+    { event: 'Listed for sale', date: '2024-10-01' },
+  ]);
+  assert.equal(c.listedDate, '2026-09-01');
+  assert.equal(c.pendingDate, null);
+});
+
+test('normalize attaches sale-cycle dates only when they match the sale', () => {
+  const [p] = CCX.extractProperties({ property: { zpid: 777, price: 300000, homeStatus: 'RECENTLY_SOLD', dateSold: Date.parse('2026-10-01T04:00:00Z'), latitude: 1, longitude: 1,
+    priceHistory: [{ event: 'Sold', date: '2026-09-30', price: 300000 }, { event: 'Pending sale', date: '2026-09-10' }, { event: 'Listed for sale', date: '2026-08-31' }] } });
+  assert.equal(p.listedDate, '2026-08-31');
+  assert.equal(p.pendingDate, '2026-09-10');
+  assert.equal(p.historyChecked, true);
+});
+
+test('computeArv: DOM, days to pending, averages and long-DOM flag', () => {
+  const cs = [
+    { ...comps[0], listedDate: '2026-08-01', pendingDate: '2026-08-11' }, // dom 61, dtp 10
+    { ...comps[1], listedDate: '2026-07-01', pendingDate: '2026-07-13' }, // dom 62, dtp 12
+    { ...comps[2], listedDate: '2026-04-01', pendingDate: '2026-07-01' }, // dom 122, dtp 91 → long
+  ];
+  const r = CCX.calc.computeArv(subject, cs, {}, now);
+  assert.equal(r.comps[0].dom, 61);
+  assert.equal(r.comps[0].daysToPending, 10);
+  assert.equal(r.dom.avgDaysToPending, (10 + 12 + 91) / 3);
+  assert.equal(r.dom.avgDom, (61 + 62 + 122) / 3);
+  assert.equal(r.comps[2].longDom, true);
+  assert.equal(r.comps[0].longDom, false);
+  assert.ok(r.comps[2].flags.some((f) => /long time to pending: 91d/.test(f)));
+  assert.equal(r.dom.longDomCount, 1);
+  // flags never change the weights
+  const r2 = CCX.calc.computeArv(subject, comps, {}, now);
+  assert.equal(r.arv, r2.arv);
+});
+
+test('computeArv: list price as % of ARV', () => {
+  const r = CCX.calc.computeArv(subject, comps, { arvMethod: 'adjusted' }, now);
+  assert.equal(r.listPct, 180000 / 300000);
 });
 
 test('marketSnapshot pending ratio', () => {
@@ -129,6 +183,7 @@ test('marketSnapshot pending ratio', () => {
   assert.equal(m.sold, 1);
   assert.equal(m.pendingRatio, 0.5);
   assert.equal(m.medianSoldPpsf, 200);
+  assert.equal(m.avgSoldDom, null); // search results carry no listing history
 });
 
 test('distanceMi', () => {

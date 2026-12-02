@@ -86,10 +86,11 @@
   }
 
   /** Fetch a Zillow listing URL (same-origin) and parse it. */
-  async function fetchListing(url) {
+  async function fetchListing(url, { needHistory = false } = {}) {
     const zpid = CCX.zpidFromUrl(url);
     if (!zpid) throw new Error('That does not look like a Zillow home link (needs “…_zpid”).');
-    if (cache.has(zpid) && cache.get(zpid).lat != null && cache.get(zpid).sqft != null) return cache.get(zpid);
+    const c = cache.get(zpid);
+    if (c && c.lat != null && c.sqft != null && (!needHistory || c.historyChecked)) return c;
     const res = await fetch(new URL(url, location.href).href, { credentials: 'include' });
     if (!res.ok) throw new Error(`Zillow returned ${res.status}. Open the listing and use “Add as Comp”.`);
     const html = await res.text();
@@ -128,10 +129,9 @@
 
   function state() {
     const arv = calc.computeArv(ws.subject, ws.comps, settings);
-    const dealOut = calc.analyzeDeal(ws.subject, arv.arv, ws.deal, settings);
     const market = calc.marketSnapshot([...cache.values()], ws.subject, settings.maxDistanceMi);
     return {
-      ws, settings, deals, arv, dealOut, market, mapConnected, pickMode, filters,
+      ws, settings, deals, arv, market, mapConnected, pickMode, filters, historyBusy: historyQueue.size,
       current: currentRecord(),
       poolCount: poolRecords().length,
     };
@@ -155,7 +155,7 @@
     if (e.source !== window || !e.data || e.data.source !== 'ccx-hook') return;
     const { type, payload } = e.data;
     if (type === 'properties') {
-      if (addRecords(payload.props)) scheduleRender();
+      if (addRecords(payload.props)) { syncCompHistory(); scheduleRender(); }
     } else if (type === 'mapStatus') {
       mapConnected = !!payload.connected;
       pushMapState();
@@ -188,7 +188,6 @@
       await save((w) => {
         w.subject = { ...rec, sqftOverride: null };
         w.comps = w.comps.filter((c) => c.zpid !== rec.zpid);
-        w.deal = { ...w.deal, purchasePrice: rec.price ?? null, rent: rec.rentZestimate ?? (w.deal && w.deal.rent) ?? null };
       });
       ctrl.recenter();
     },
@@ -197,6 +196,7 @@
       if (ws.subject && ws.subject.zpid === rec.zpid) throw new Error('That is the subject property.');
       if (ws.comps.some((c) => c.zpid === rec.zpid)) throw new Error('Already in your comps.');
       await save((w) => { w.comps.push({ ...rec, id: fmt.uid(), include: true, condition: 'renovated', compPrice: null, notes: '', addedAt: Date.now() }); });
+      queueHistory();
     },
     async removeComp(id) {
       const idx = ws.comps.findIndex((c) => c.id === id);
@@ -236,6 +236,7 @@
       await save((w) => {
         cands.forEach(({ r }) => w.comps.push({ ...r, id: fmt.uid(), include: true, condition: 'renovated', compPrice: null, notes: 'auto-suggested', addedAt: Date.now() }));
       });
+      queueHistory();
       return cands.length;
     },
     async bind(path, val) {
@@ -249,8 +250,6 @@
         afterChange();
       } else if (path.startsWith('subject.')) {
         await save((w) => { if (w.subject) w.subject[path.slice(8)] = val; });
-      } else if (path.startsWith('deal.')) {
-        await save((w) => { w.deal = { ...(w.deal || {}), [path.slice(5)]: val }; });
       } else if (path.startsWith('comp:')) {
         const [, id, k] = path.match(/^comp:([^.]+)\.(.+)$/);
         await save((w) => { const c = w.comps.find((x) => x.id === id); if (c) c[k] = val; });
@@ -260,6 +259,10 @@
       pickMode = on;
       if (on && !mapConnected) panel.toast('Open a Zillow search/map page to pick comps on the map.');
       afterChange();
+    },
+    async retryHistory(id) {
+      await save((w) => { const c = w.comps.find((x) => x.id === id); if (c) delete c.historyStatus; });
+      queueHistory();
     },
     recenter: () => toHook('recenter'),
     fit: () => toHook('fit'),
@@ -275,6 +278,7 @@
       ws = await store.getWorkspace();
       afterChange();
       ctrl.fit();
+      queueHistory();
     },
     async deleteDeal(id) {
       await store.deleteDeal(id);
@@ -289,6 +293,60 @@
     },
     openDashboard: (hash) => chrome.runtime.sendMessage({ type: 'openDashboard', hash }),
   };
+
+  /* ---------------- listing history (DOM / days to pending) ---------------- */
+  const HISTORY_FIELDS = ['listedDate', 'pendingDate', 'soldDate', 'historyChecked'];
+  const historyQueue = new Set(); // zpids waiting for a background fetch
+  let historyRunning = false;
+
+  /** Copy history dates from the cache onto comps that are still missing them. */
+  function syncCompHistory() {
+    const patches = ws.comps
+      .filter((c) => !c.historyChecked && cache.get(c.zpid) && cache.get(c.zpid).historyChecked)
+      .map((c) => [c.id, cache.get(c.zpid)]);
+    if (!patches.length) return;
+    save((w) => {
+      patches.forEach(([id, r]) => {
+        const c = w.comps.find((x) => x.id === id);
+        if (!c) return;
+        HISTORY_FIELDS.forEach((k) => { if (r[k] != null && (k !== 'soldDate' || !c.soldDate)) c[k] = r[k]; });
+        c.historyStatus = 'ok';
+      });
+    });
+  }
+
+  /** Fetch listing pages, one at a time, for comps without sale-cycle dates. */
+  function queueHistory() {
+    syncCompHistory();
+    ws.comps
+      .filter((c) => !c.historyChecked && !c.manual && c.url && c.historyStatus !== 'blocked')
+      .forEach((c) => historyQueue.add(c.zpid));
+    runHistoryQueue();
+  }
+
+  async function runHistoryQueue() {
+    if (historyRunning) return;
+    historyRunning = true;
+    scheduleRender();
+    while (historyQueue.size) {
+      const zpid = historyQueue.values().next().value;
+      historyQueue.delete(zpid);
+      const comp = ws.comps.find((c) => c.zpid === zpid);
+      if (!comp || comp.historyChecked) continue;
+      let status = 'ok';
+      try {
+        const r = await fetchListing(comp.url, { needHistory: true });
+        if (!r.historyChecked) status = 'missing';
+      } catch (_) {
+        status = 'blocked';
+      }
+      if (status === 'ok') syncCompHistory();
+      else await save((w) => { const c = w.comps.find((x) => x.zpid === zpid); if (c) c.historyStatus = status; });
+      await new Promise((res) => setTimeout(res, 1200)); // be gentle with Zillow
+    }
+    historyRunning = false;
+    scheduleRender();
+  }
 
   /* ---------------- rendering ---------------- */
   let renderQueued = false;
@@ -387,6 +445,7 @@
   panel.render();
   pushMapState();
   toHook('ping');
+  queueHistory();
 
   // Keep in sync with other tabs / the dashboard.
   store.onChange(async (ch) => {
@@ -403,6 +462,7 @@
       lastUrl = location.href;
       currentZpid = CCX.zpidFromUrl(lastUrl);
       harvestPage();
+      syncCompHistory();
       scheduleRender();
       // Details often arrive a moment later; if still missing, fetch the page.
       if (currentZpid && !(cache.get(currentZpid) || {}).lat) {

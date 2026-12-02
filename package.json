@@ -1,8 +1,8 @@
 {
   "name": "compcompass",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Chrome extension: subject pin, comp picking, ARV and saved deals on Zillow",
+  "description": "Chrome extension: subject pin, comp picking, weighted ARV with DOM, and saved comp reports on Zillow",
   "scripts": {
     "test": "node --test test/unit.test.js",
     "test:e2e": "node test/e2e.js",

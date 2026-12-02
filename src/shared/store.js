@@ -9,7 +9,7 @@
   const area = () => chrome.storage.local;
   const { uid } = CCX.fmt;
 
-  const emptyWorkspace = () => ({ subject: null, comps: [], deal: {}, dealId: null, updatedAt: Date.now() });
+  const emptyWorkspace = () => ({ subject: null, comps: [], dealId: null, updatedAt: Date.now() });
 
   async function get(key, fallback) {
     const r = await area().get(key);
@@ -20,7 +20,7 @@
   async function getSettings() {
     const s = await get('settings', {});
     const D = CCX.calc.DEFAULT_SETTINGS;
-    return { ...D, ...s, conditionAdj: { ...D.conditionAdj, ...(s.conditionAdj || {}) }, rehabTiers: s.rehabTiers || D.rehabTiers };
+    return { ...D, ...s, conditionAdj: { ...D.conditionAdj, ...(s.conditionAdj || {}) } };
   }
   const saveSettings = (s) => set('settings', s);
 
@@ -34,52 +34,55 @@
   }
   const resetWorkspace = () => set('workspace', emptyWorkspace());
 
-  const getDeals = () => get('deals', []);
+  // Older saves may carry retired statuses; fold them into the two current ones.
+  const getDeals = async () => (await get('deals', [])).map((d) => (d.status === normStatus(d.status) ? d : { ...d, status: normStatus(d.status) }));
   const saveDeals = (d) => set('deals', d);
 
-  /** Snapshot the workspace into a saved deal (update if it came from one). */
+  const STATUSES = ['Underwriting', 'Offered'];
+  const normStatus = (st) => (STATUSES.includes(st) ? st : /offer|contract|closed/i.test(st || '') ? 'Offered' : 'Underwriting');
+
+  /** Snapshot the workspace into a saved ARV report (update it if it came from one). */
   async function saveDealFromWorkspace(meta = {}, asNew = false) {
     const [ws, settings, deals] = await Promise.all([getWorkspace(), getSettings(), getDeals()]);
-    if (!ws.subject) throw new Error('Set a subject property before saving a deal.');
+    if (!ws.subject) throw new Error('Set a subject property before saving.');
     const arv = CCX.calc.computeArv(ws.subject, ws.comps, settings);
-    const analysis = CCX.calc.analyzeDeal(ws.subject, arv.arv, ws.deal, settings);
     const existing = !asNew && ws.dealId ? deals.find((d) => d.id === ws.dealId) : null;
     const now = Date.now();
     const deal = {
-      ...(existing || { id: uid(), createdAt: now, status: 'Lead', notes: '', tags: [] }),
+      ...(existing || { id: uid(), createdAt: now, status: 'Underwriting', notes: '' }),
       ...meta,
-      name: meta.name || (existing && existing.name) || ws.subject.address || `Deal ${new Date(now).toLocaleDateString()}`,
+      name: meta.name || (existing && existing.name) || ws.subject.address || `Report ${new Date(now).toLocaleDateString()}`,
       updatedAt: now,
       subject: ws.subject,
       comps: ws.comps,
-      deal: ws.deal,
       settings,
-      summary: {
-        arv: arv.arv,
-        low: arv.low,
-        high: arv.high,
-        confidence: arv.confidence,
-        compCount: arv.used,
-        mao: analysis.mao,
-        maoAfterFee: analysis.maoAfterFee,
-        rehab: analysis.rehab,
-        purchase: analysis.purchase,
-        profit: analysis.profit,
-        roi: analysis.roi,
-      },
+      summary: summarize(arv),
     };
+    deal.status = normStatus(deal.status);
     const next = existing ? deals.map((d) => (d.id === deal.id ? deal : d)) : [deal, ...deals];
     await saveDeals(next);
     await updateWorkspace((w) => { w.dealId = deal.id; });
     return deal;
   }
 
+  const summarize = (arv) => ({
+    arv: arv.arv,
+    low: arv.low,
+    high: arv.high,
+    confidence: arv.confidence,
+    compCount: arv.used,
+    listPrice: arv.listPrice,
+    listPct: arv.listPct,
+    avgDom: arv.dom.avgDom,
+    avgDaysToPending: arv.dom.avgDaysToPending,
+  });
+
   /** Load a saved deal back into the workspace for editing on Zillow. */
   async function loadDealIntoWorkspace(id) {
     const deals = await getDeals();
     const d = deals.find((x) => x.id === id);
     if (!d) throw new Error('Deal not found');
-    await set('workspace', { subject: d.subject, comps: d.comps || [], deal: d.deal || {}, dealId: d.id, updatedAt: Date.now() });
+    await set('workspace', { subject: d.subject, comps: d.comps || [], dealId: d.id, updatedAt: Date.now() });
     return d;
   }
 
@@ -105,6 +108,7 @@
   CCX.store = {
     getSettings, saveSettings, getWorkspace, updateWorkspace, resetWorkspace,
     getDeals, saveDeals, saveDealFromWorkspace, loadDealIntoWorkspace, updateDeal, deleteDeal, onChange,
-    DEAL_STATUSES: ['Lead', 'Analyzing', 'Offer Sent', 'Under Contract', 'Closed', 'Dead'],
+    DEAL_STATUSES: STATUSES,
+    summarize,
   };
 })(globalThis);

@@ -16,7 +16,7 @@ const homes = [
   { zpid: 555, addr: ['9 Elm St', 'Orlando', 'FL', '32801'], lat: 28.5400, lng: -81.3800, price: 185000, beds: 3, baths: 2, sqft: 1500, status: 'FOR_SALE', text: 'House for sale', year: 1978 },
   { zpid: 1001, addr: ['1 Oak St', 'Orlando', 'FL', '32801'], lat: 28.5445, lng: -81.3790, price: 300000, beds: 3, baths: 2, sqft: 1500, status: 'RECENTLY_SOLD', text: 'Sold', sold: day('2026-10-01'), year: 1980 },
   { zpid: 1004, addr: ['4 Pine Ave', 'Orlando', 'FL', '32801'], lat: 28.5355, lng: -81.3850, price: 320000, beds: 3, baths: 2, sqft: 1600, status: 'RECENTLY_SOLD', text: 'Sold', sold: day('2026-09-12'), year: 1985 },
-  { zpid: 1005, addr: ['5 Birch Ln', 'Orlando', 'FL', '32803'], lat: 28.5480, lng: -81.3720, price: 272000, beds: 2, baths: 2, sqft: 1400, status: 'RECENTLY_SOLD', text: 'Sold', sold: day('2026-08-20'), year: 1975 },
+  { zpid: 1005, addr: ['5 Birch Ln', 'Orlando', 'FL', '32803'], lat: 28.5480, lng: -81.3720, price: 272000, beds: 2, baths: 2, sqft: 1400, status: 'RECENTLY_SOLD', text: 'Sold', sold: day('2026-08-20'), year: 1975, dom: 160, dtp: 120 },
   { zpid: 1006, addr: ['6 Maple Dr', 'Orlando', 'FL', '32803'], lat: 28.5330, lng: -81.3760, price: 305000, beds: 3, baths: 2.5, sqft: 1550, status: 'RECENTLY_SOLD', text: 'Sold', sold: day('2026-07-15'), year: 1990 },
   { zpid: 1002, addr: ['2 Cedar Ct', 'Orlando', 'FL', '32801'], lat: 28.5420, lng: -81.3830, price: 289000, beds: 3, baths: 2, sqft: 1450, status: 'FOR_SALE', text: 'Pending' },
   { zpid: 1003, addr: ['3 Palm Way', 'Orlando', 'FL', '32801'], lat: 28.5390, lng: -81.3740, price: 315000, beds: 4, baths: 2, sqft: 1700, status: 'FOR_SALE', text: 'House for sale' },
@@ -77,7 +77,14 @@ const searchHtml = () =>
     <script>setTimeout(()=>fetch('/async-create-search-page-state',{method:'PUT'}).then(r=>r.json()),800);</script>`);
 
 const detailHtml = (h) => {
-  const property = { zpid: h.zpid, address: { streetAddress: h.addr[0], city: h.addr[1], state: h.addr[2], zipcode: h.addr[3] }, price: h.price, bedrooms: h.beds, bathrooms: h.baths, livingArea: h.sqft, latitude: h.lat, longitude: h.lng, homeStatus: h.status, dateSold: h.sold || null, yearBuilt: h.year, zestimate: h.price + 5000, rentZestimate: 1950, hdpUrl: url(h), lotAreaValue: 6500, lotAreaUnit: 'sqft' };
+  const iso = (t) => new Date(t).toISOString().slice(0, 10);
+  const listed = h.sold ? h.sold - (h.dom || 45) * 864e5 : null;
+  const priceHistory = h.sold ? [
+    { event: 'Sold', date: iso(h.sold), price: h.price },
+    { event: 'Pending sale', date: iso(listed + (h.dtp || 14) * 864e5), price: h.price + 5000 },
+    { event: 'Listed for sale', date: iso(listed), price: h.price + 5000 },
+  ] : [];
+  const property = { priceHistory, zpid: h.zpid, address: { streetAddress: h.addr[0], city: h.addr[1], state: h.addr[2], zipcode: h.addr[3] }, price: h.price, bedrooms: h.beds, bathrooms: h.baths, livingArea: h.sqft, latitude: h.lat, longitude: h.lng, homeStatus: h.status, dateSold: h.sold || null, yearBuilt: h.year, zestimate: h.price + 5000, rentZestimate: 1950, hdpUrl: url(h), lotAreaValue: 6500, lotAreaUnit: 'sqft' };
   const next = { props: { pageProps: { componentProps: { gdpClientCache: JSON.stringify({ [`Q{"zpid":${h.zpid}}`]: { property } }) } } } };
   return page(h.addr[0], `<div class="wrap"><div class="list" style="width:100%"><h1>${h.addr.join(', ')}</h1><div data-testid="price">$${h.price.toLocaleString()}</div></div></div>`, next);
 };
@@ -155,23 +162,35 @@ const detailHtml = (h) => {
   await p.locator('#ccx-panel-host [data-act="pick"]').click(); // pick off for a clean shot
   await p.screenshot({ path: path.join(SHOTS, '1-map-comps.png') });
 
-  // 3) ARV & deal
+  // DOM / days to pending fetched in the background from each comp's listing history
+  await p.waitForFunction(() => {
+    const root = document.getElementById('ccx-panel-host').shadowRoot;
+    return [...root.querySelectorAll('.comp')].filter((el) => /DOM \d+d · to pending \d+d/.test(el.innerText)).length === 4;
+  }, null, { timeout: 20000 });
+  const compsText = await p.locator('#ccx-panel-host .body').innerText();
+  assert.match(compsText, /long time to pending: 120d/);
+  console.log('✓ DOM + days to pending loaded for all 4 comps; long-DOM comp flagged');
+  await p.screenshot({ path: path.join(SHOTS, '1b-comps-dom.png') });
+
+  // 3) ARV
   await p.locator('#ccx-panel-host .tab[data-tab="arv"]').click();
   const arvText = await p.locator('#ccx-panel-host .big').innerText();
   assert.match(arvText, /^\$\d{3},\d{3}$/);
-  console.log('✓ ARV', arvText);
-  await p.locator('#ccx-panel-host [data-bind="deal.purchasePrice"]').fill('170000');
-  await p.locator('#ccx-panel-host [data-bind="deal.purchasePrice"]').press('Tab');
-  await p.waitForTimeout(300);
-  await p.screenshot({ path: path.join(SHOTS, '2-arv-deal.png') });
+  const arvBody = (await p.locator('#ccx-panel-host .body').innerText()).replace(/\s+/g, ' ');
+  assert.match(arvBody, /\d+d Avg DOM \(list → sold\) · 4 of 4/);
+  assert.match(arvBody, /List price \$185,000 = \d+% of ARV/);
+  assert.doesNotMatch(arvBody, /MAO|Rehab|BRRRR/);
+  console.log('✓ ARV', arvText, '— DOM stats + list vs ARV shown, no deal math');
+  await p.screenshot({ path: path.join(SHOTS, '2-arv.png') });
 
   // 4) Save deal
   await p.locator('#ccx-panel-host .tab[data-tab="deals"]').click();
-  await p.locator('#ccx-panel-host [data-save="notes"]').fill('Motivated seller, needs roof.');
+  await p.locator('#ccx-panel-host [data-save="notes"]').fill('Comp 4 sat 120 days — likely overpriced; weight it lightly.');
+  await p.locator('#ccx-panel-host [data-save="status"]').selectOption('Offered');
   await p.locator('#ccx-panel-host [data-act="saveDeal"]').click();
   await p.locator('#ccx-panel-host .deal').first().waitFor();
   await p.screenshot({ path: path.join(SHOTS, '3-saved-deals.png') });
-  console.log('✓ deal saved');
+  console.log('✓ report saved as Offered');
 
   // 5) Dashboard + report
   const d = await ctx.newPage();
@@ -179,11 +198,15 @@ const detailHtml = (h) => {
   await d.goto(`chrome-extension://${extId}/src/dashboard/dashboard.html#deals`);
   await d.locator('table.list tbody tr').first().waitFor();
   await d.screenshot({ path: path.join(SHOTS, '4-dashboard.png'), fullPage: true });
-  await d.locator('a:has-text("Report")').first().click();
+  await d.locator('table.list a.btn:has-text("Report")').first().click();
   await d.locator('.report .arv').waitFor();
   const reportArv = await d.locator('.report .arv').innerText();
   assert.equal(reportArv, arvText);
   assert.equal(await d.locator('.report table.grid').first().locator('tbody tr').count(), 4);
+  const rep = (await d.locator('.report').innerText()).replace(/\s+/g, ' ');
+  assert.match(rep, /Average days to pending \(list → pending\) \d+ d/);
+  assert.match(rep, /Status: Offered/);
+  assert.doesNotMatch(rep, /MAO|Rehab|BRRRR|Flip/);
   await d.screenshot({ path: path.join(SHOTS, '5-report.png'), fullPage: true });
   console.log('✓ report renders with matching ARV', reportArv);
   await d.goto(`chrome-extension://${extId}/src/dashboard/dashboard.html#settings`);

@@ -72,3 +72,4 @@ table.list td.r,table.list th.r{text-align:right}
   .report section{break-inside:avoid}
   a{color:inherit}
 }
+.report td.long{color:#b91c1c;font-weight:700}

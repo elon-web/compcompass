@@ -1,5 +1,5 @@
 /*
- * CompCompass — ARV engine, deal math and market snapshot.
+ * CompCompass — ARV engine, days-on-market stats and market snapshot.
  * Pure functions, no browser APIs, so they are unit-testable in Node.
  */
 (function (root) {
@@ -30,26 +30,14 @@
     lotAdjPerSqft: 0,
     conditionAdj: { renovated: 0, average: 7.5, distressed: 15 }, // % added to comp price to reach "after repair"
     grossAdjWarnPct: 25,
-    // Comp search guide-rails (used to flag comps and filter the map picker)
+    // Comp guide-rails (flags + map picker / auto-suggest filters)
     maxDistanceMi: 1,
     maxMonths: 6,
     sqftTolerancePct: 20,
-    // Deal defaults
-    maoPct: 70,
-    wholesaleFee: 10000,
-    holdingMonths: 6,
-    holdingMonthly: 1500,
-    buyClosingPct: 2,
-    sellClosingPct: 2,
-    agentPct: 5,
-    refiLtvPct: 75,
-    expensePct: 45,
-    rehabTiers: [
-      { id: 'cosmetic', label: 'Light cosmetic', perSqft: 20 },
-      { id: 'moderate', label: 'Moderate', perSqft: 35 },
-      { id: 'heavy', label: 'Heavy', perSqft: 50 },
-      { id: 'gut', label: 'Full gut', perSqft: 75 },
-    ],
+    // Days on market: flag a comp whose days-to-pending (or DOM) is this many
+    // times the average of the other comps, and at least domFlagMinDays.
+    domFlagMultiple: 2,
+    domFlagMinDays: 30,
     showRadius: true,
     radiiMi: [0.5, 1],
   };
@@ -64,21 +52,25 @@
     return 2 * R_MI * Math.asin(Math.sqrt(h));
   }
 
-  function bearingDeg(a, b) {
-    if (!a || !b || !isNum(a.lat) || !isNum(b.lat)) return null;
-    const toRad = (d) => (d * Math.PI) / 180;
-    const y = Math.sin(toRad(b.lng - a.lng)) * Math.cos(toRad(b.lat));
-    const x =
-      Math.cos(toRad(a.lat)) * Math.sin(toRad(b.lat)) -
-      Math.sin(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.cos(toRad(b.lng - a.lng));
-    return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
-  }
-
   const monthsBetween = (iso, now) => {
     if (!iso) return null;
     const t = new Date(iso).getTime();
     return isNaN(t) ? null : Math.max(0, (now - t) / (1000 * 60 * 60 * 24 * 30.4375));
   };
+
+  const daysBetween = (fromIso, toIso) => {
+    if (!fromIso || !toIso) return null;
+    const a = Date.parse(fromIso);
+    const b = Date.parse(toIso);
+    if (isNaN(a) || isNaN(b) || b < a) return null;
+    return Math.round((b - a) / 86400000);
+  };
+
+  /** Days on market (list → sold) and days to pending (list → pending) for one comp. */
+  const compDom = (c) => ({
+    dom: isNum(c.domOverride) ? c.domOverride : daysBetween(c.listedDate, c.soldDate),
+    daysToPending: isNum(c.dtpOverride) ? c.dtpOverride : daysBetween(c.listedDate, c.pendingDate),
+  });
 
   /** The price a comp contributes: sold price if sold, else whatever price the user kept. */
   const compPrice = (c) => (isNum(c.compPrice) ? c.compPrice : isNum(c.soldPrice) && c.status !== 'active' ? c.soldPrice : c.price);
@@ -88,7 +80,7 @@
 
   /**
    * Compute ARV from a subject and comps.
-   * Returns { arv, low, high, byMethod, comps:[{...analysis}], confidence, warnings, used }.
+   * Returns { arv, low, high, byMethod, comps:[analysis], confidence, warnings, used, dom, listPct }.
    */
   function computeArv(subject, comps, settings = {}, now = Date.now()) {
     const S = { ...DEFAULT_SETTINGS, ...settings, conditionAdj: { ...DEFAULT_SETTINGS.conditionAdj, ...(settings.conditionAdj || {}) } };
@@ -130,7 +122,6 @@
       const rawWeight = wDist * wTime * wSize * wAdj;
 
       const flags = [];
-      if (c.include === false) flags.push('excluded');
       if (!isNum(price)) flags.push('no price');
       if (c.status && c.status !== 'sold' && !isNum(c.compPrice)) flags.push(`not sold (${c.status})`);
       if (isNum(dist) && dist > S.maxDistanceMi) flags.push(`${dist.toFixed(2)} mi away`);
@@ -140,12 +131,39 @@
       if (isNum(grossPct) && grossPct * 100 > S.grossAdjWarnPct) flags.push(`gross adj ${(grossPct * 100).toFixed(0)}%`);
       if (c.condition === 'distressed') flags.push('distressed sale');
 
-      return { index: i, id: c.id, zpid: c.zpid, price, ppsf, dist, months, adj, net, gross, grossPct, adjusted, rawWeight, weight: 0, flags, include: c.include !== false };
+      const { dom, daysToPending } = compDom(c);
+      return { index: i, id: c.id, zpid: c.zpid, price, ppsf, dist, months, adj, net, gross, grossPct, adjusted, rawWeight, weight: 0, flags, include: c.include !== false, dom, daysToPending, longDom: false };
     });
 
     const inc = analysed.filter((a) => a.include && isNum(a.adjusted));
     const wSum = sum(inc.map((a) => a.rawWeight));
     inc.forEach((a) => (a.weight = wSum ? a.rawWeight / wSum : 1 / inc.length));
+
+    // ---- Days on market (chosen comps) ----
+    const domVals = inc.map((a) => a.dom).filter(isNum);
+    const dtpVals = inc.map((a) => a.daysToPending).filter(isNum);
+    const dom = {
+      avgDom: mean(domVals),
+      medianDom: median(domVals),
+      avgDaysToPending: mean(dtpVals),
+      medianDaysToPending: median(dtpVals),
+      domCount: domVals.length,
+      dtpCount: dtpVals.length,
+      longDomCount: 0,
+    };
+    // Flag comps that sat far longer than the rest (likely over-priced or problem listings).
+    inc.forEach((a) => {
+      const key = isNum(a.daysToPending) ? 'daysToPending' : isNum(a.dom) ? 'dom' : null;
+      if (!key) return;
+      const others = inc.filter((b) => b !== a && isNum(b[key])).map((b) => b[key]);
+      if (others.length < 2) return;
+      const avgOthers = mean(others);
+      if (a[key] >= S.domFlagMinDays && a[key] >= avgOthers * S.domFlagMultiple) {
+        a.longDom = true;
+        a.flags.push(`long ${key === 'daysToPending' ? 'time to pending' : 'DOM'}: ${a[key]}d vs ${Math.round(avgOthers)}d avg`);
+        dom.longDomCount++;
+      }
+    });
 
     const byMethod = {
       ppsfAvg: isNum(sSqft) && ppsfList.length ? mean(ppsfList) * sSqft : null,
@@ -177,11 +195,15 @@
       if (isNum(a.grossPct) && a.grossPct * 100 > S.grossAdjWarnPct) score -= 5;
       if (a.flags.some((f) => f.startsWith('not sold'))) score -= 5;
     });
+    if (dom.longDomCount) warnings.push(`${dom.longDomCount} comp${dom.longDomCount > 1 ? 's' : ''} sat much longer than the others before going pending — check the price wasn't stretched.`);
     score = Math.max(0, Math.min(100, Math.round(score)));
     const confidence = { score, label: score >= 75 ? 'High' : score >= 50 ? 'Medium' : 'Low', cov };
 
+    const listPrice = subject && isNum(subject.price) ? subject.price : null;
+    const finalArv = isNum(arv) ? Math.round(arv) : null;
+
     return {
-      arv: isNum(arv) ? Math.round(arv) : null,
+      arv: finalArv,
       low,
       high,
       byMethod,
@@ -192,77 +214,9 @@
       used: inc.length,
       confidence,
       warnings,
-    };
-  }
-
-  function rehabCost(subject, deal, settings) {
-    const S = { ...DEFAULT_SETTINGS, ...settings };
-    if (deal && deal.rehabMode === 'manual') return isNum(deal.rehabManual) ? deal.rehabManual : 0;
-    const tier = (S.rehabTiers || []).find((t) => t.id === (deal && deal.rehabTier)) || S.rehabTiers[1];
-    const sq = subjSqft(subject);
-    return isNum(sq) && tier ? Math.round(sq * tier.perSqft) : 0;
-  }
-
-  /** Flip / wholesale / rental numbers from an ARV. */
-  function analyzeDeal(subject, arv, deal = {}, settings = {}) {
-    const S = { ...DEFAULT_SETTINGS, ...settings };
-    const d = { ...dealDefaults(subject, S), ...stripNulls(deal) };
-    const rehab = rehabCost(subject, d, S);
-    const purchase = isNum(d.purchasePrice) ? d.purchasePrice : null;
-    const out = { rehab, purchase, inputs: d };
-    if (!isNum(arv)) return out;
-
-    out.mao = Math.round(arv * (d.maoPct / 100) - rehab);
-    out.maoAfterFee = out.mao - (d.wholesaleFee || 0);
-    out.buyClosing = isNum(purchase) ? Math.round(purchase * (d.buyClosingPct / 100)) : null;
-    out.holding = Math.round((d.holdingMonths || 0) * (d.holdingMonthly || 0));
-    out.selling = Math.round(arv * ((d.sellClosingPct + d.agentPct) / 100));
-    if (isNum(purchase)) {
-      out.totalInvested = purchase + rehab + out.buyClosing + out.holding;
-      out.profit = Math.round(arv - out.totalInvested - out.selling);
-      out.roi = out.totalInvested ? out.profit / out.totalInvested : null;
-      out.spreadToMao = out.mao - purchase;
-      out.pctOfArv = purchase / arv;
-    }
-    // Rental / BRRRR
-    const rent = isNum(d.rent) ? d.rent : null;
-    if (isNum(rent)) {
-      out.noi = Math.round(rent * 12 * (1 - d.expensePct / 100));
-      if (isNum(purchase)) {
-        const allIn = purchase + rehab + (out.buyClosing || 0);
-        out.capRate = allIn ? out.noi / allIn : null;
-        out.refiLoan = Math.round(arv * (d.refiLtvPct / 100));
-        out.cashLeftIn = Math.round(allIn - out.refiLoan);
-        // ~All capital recovered at refi → CoC is effectively infinite; a % would be meaningless.
-        out.allCashOut = out.cashLeftIn <= Math.max(1000, allIn * 0.02);
-        out.cashOnCash = out.allCashOut ? null : out.noi / out.cashLeftIn; // before debt service
-      }
-    }
-    return out;
-  }
-
-  function stripNulls(o) {
-    const r = {};
-    for (const [k, v] of Object.entries(o || {})) if (v !== null && v !== undefined && v !== '') r[k] = v;
-    return r;
-  }
-
-  function dealDefaults(subject, S) {
-    return {
-      purchasePrice: subject && isNum(subject.price) ? subject.price : null,
-      rehabMode: 'tier',
-      rehabTier: 'moderate',
-      rehabManual: null,
-      maoPct: S.maoPct,
-      wholesaleFee: S.wholesaleFee,
-      holdingMonths: S.holdingMonths,
-      holdingMonthly: S.holdingMonthly,
-      buyClosingPct: S.buyClosingPct,
-      sellClosingPct: S.sellClosingPct,
-      agentPct: S.agentPct,
-      refiLtvPct: S.refiLtvPct,
-      expensePct: S.expensePct,
-      rent: subject && isNum(subject.rentZestimate) ? subject.rentZestimate : null,
+      dom,
+      listPrice,
+      listPct: isNum(listPrice) && finalArv ? listPrice / finalArv : null,
     };
   }
 
@@ -276,6 +230,7 @@
     const sold = list.filter((r) => r.status === 'sold');
     const soldPpsf = sold.filter((r) => isNum(r.soldPrice || r.price) && isNum(r.sqft) && r.sqft > 0).map((r) => (r.soldPrice || r.price) / r.sqft);
     const activeDom = list.filter((r) => r.status === 'active' && isNum(r.dom)).map((r) => r.dom);
+    const soldDom = sold.map((r) => daysBetween(r.listedDate, r.soldDate)).filter(isNum);
     return {
       total: list.length,
       active,
@@ -283,9 +238,11 @@
       sold: sold.length,
       pendingRatio: active + pending ? pending / (active + pending) : null,
       medianSoldPpsf: median(soldPpsf),
-      medianActiveDom: median(activeDom),
+      avgActiveDom: mean(activeDom),
+      avgSoldDom: mean(soldDom),
+      soldDomCount: soldDom.length,
     };
   }
 
-  CCX.calc = { DEFAULT_SETTINGS, distanceMi, bearingDeg, computeArv, analyzeDeal, rehabCost, marketSnapshot, compPrice, subjSqft, median, mean, dealDefaults };
+  CCX.calc = { DEFAULT_SETTINGS, distanceMi, computeArv, marketSnapshot, compPrice, compDom, daysBetween, subjSqft, median, mean };
 })(globalThis);

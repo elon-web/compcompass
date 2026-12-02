@@ -1,9 +1,9 @@
 {
   "manifest_version": 3,
-  "name": "CompCompass — Comps, ARV & Deals for Zillow",
+  "name": "CompCompass — Comps & ARV for Zillow",
   "short_name": "CompCompass",
-  "version": "1.0.0",
-  "description": "Pin a subject property on Zillow's map, pick comps from the map, get an adjusted ARV estimate, and save deals with comp reports.",
+  "version": "1.1.0",
+  "description": "ARV tool for Zillow: pin the subject on the map, pick comps, get a weighted ARV with days-on-market context, and save comp reports.",
   "permissions": ["storage", "unlimitedStorage"],
   "background": { "service_worker": "src/background.js" },
   "action": {

@@ -147,8 +147,8 @@
       const t = [
         ['subject', 'Subject'],
         ['comps', `Comps (${s.ws.comps.length})`],
-        ['arv', 'ARV & Deal'],
-        ['deals', 'Deals'],
+        ['arv', 'ARV'],
+        ['deals', `Saved (${s.deals.length})`],
       ];
       return `<div class="tabs">${t.map(([id, l]) => `<button class="tab ${ui.tab === id ? 'on' : ''}" data-act="tab" data-tab="${id}">${l}</button>`).join('')}</div>`;
     };
@@ -177,6 +177,7 @@
       return subjectTab(s);
     }
 
+    const dd = (v) => (isNum(v) ? Math.round(v) + 'd' : '—');
     const field = (label, bind, value, type = 'num', extra = '') =>
       `<label class="f">${label}<input data-bind="${bind}" data-type="${type}" value="${esc(value ?? '')}" ${extra}></label>`;
 
@@ -197,7 +198,8 @@
             <div style="min-width:0;flex:1">
               <div style="font-weight:700">${sub.url ? `<a href="${esc(sub.url)}" target="_blank">${esc(sub.address || 'Subject')}</a>` : esc(sub.address || 'Subject')}</div>
               <div class="small muted">${STATUS_LABEL[sub.status] || ''} ${sub.homeType ? '· ' + esc(String(sub.homeType).replace(/_/g, ' ').toLowerCase()) : ''}</div>
-              <div class="small">List ${money(sub.price)} · Zestimate ${money(sub.zestimate)} · Rent ${money(sub.rentZestimate)}</div>
+              <div class="small">List ${money(sub.price)} · Zestimate ${money(sub.zestimate)}</div>
+              ${isNum(s.arv.arv) ? `<div class="small">ARV <b>${money(s.arv.arv)}</b>${isNum(s.arv.listPct) ? ` · list is <b>${pct(s.arv.listPct, 0)}</b> of ARV` : ''}</div>` : ''}
             </div>
           </div>
           <div class="grid" style="margin-top:8px">
@@ -228,7 +230,10 @@
             <div class="stat"><span class="v">${snap.sold}</span><span class="k">Sold</span></div>
             <div class="stat"><span class="v">${pct(snap.pendingRatio, 0)}</span><span class="k">Pending ratio</span></div>
             <div class="stat"><span class="v">${isNum(snap.medianSoldPpsf) ? '$' + Math.round(snap.medianSoldPpsf) : '—'}</span><span class="k">Median sold $/sqft</span></div>
-            <div class="stat"><span class="v">${num(snap.medianActiveDom)}</span><span class="k">Median DOM</span></div>
+            <div class="stat"><span class="v">${dd(snap.avgActiveDom)}</span><span class="k">Avg DOM, active</span></div>
+            <div class="stat"><span class="v">${dd(snap.avgSoldDom)}</span><span class="k">Avg DOM, sold${snap.soldDomCount ? ` (${snap.soldDomCount})` : ''}</span></div>
+            <div class="stat"><span class="v">${dd(s.arv.dom.avgDom)}</span><span class="k">Avg DOM, your comps</span></div>
+            <div class="stat"><span class="v">${dd(s.arv.dom.avgDaysToPending)}</span><span class="k">Avg days to pending, comps</span></div>
           </div>
           <div class="small muted" style="margin-top:6px">Tip: pan the Zillow map around the subject with <b>Sold</b> and <b>For sale</b> filters to build this picture.</div>`
           : '<div class="small muted">Browse Zillow search results near the subject to collect market data.</div>'}
@@ -287,6 +292,19 @@
       `;
     }
 
+    function domLine(c, an, s) {
+      const d = an ? an.dom : null;
+      const p = an ? an.daysToPending : null;
+      if (isNum(d) || isNum(p)) {
+        return `⏱ DOM <b>${dd(d)}</b> · to pending <b>${dd(p)}</b>${c.listedDate ? ` <span class="muted">(listed ${date(c.listedDate)})</span>` : ''}`;
+      }
+      if (!c.historyChecked && s.historyBusy && c.url && c.historyStatus !== 'blocked') return '<span class="muted">⏱ Loading listing history…</span>';
+      if (c.historyStatus === 'blocked')
+        return `<span class="muted">⏱ Zillow blocked the history lookup — <a href="${esc(c.url)}" target="_blank">open listing</a> or </span><a href="#" data-act="retryHistory" data-id="${c.id}">retry</a>`;
+      if (c.historyChecked || c.historyStatus) return '<span class="muted">⏱ No list date in history — add dates with ✎</span>';
+      return '<span class="muted">⏱ DOM unknown — add list/pending dates with ✎</span>';
+    }
+
     function compRow(c, i, an, s) {
       const cond = s.settings.conditionAdj;
       const editing = ui.editing[c.id];
@@ -303,6 +321,7 @@
             · ${c.beds ?? '—'}/${c.baths ?? '—'} · ${num(c.sqft)} sf · ${an && isNum(an.ppsf) ? '$' + Math.round(an.ppsf) + '/sf' : '—'}
             ${an && isNum(an.dist) ? '· ' + an.dist.toFixed(2) + ' mi' : ''}</div>
           <div class="small muted">Adjusted <b style="color:#0f172a">${money(an && an.adjusted)}</b> (${an && an.net >= 0 ? '+' : ''}${money(an && an.net)}) · weight ${an && an.include ? pct(an.weight, 0) : '—'}</div>
+          <div class="small ${an && an.longDom ? 'neg' : ''}">${domLine(c, an, s)}</div>
           <div class="row" style="margin-top:4px">
             <select data-bind="comp:${c.id}.condition" data-type="text" style="width:auto;flex:1">
               <option value="renovated" ${c.condition === 'renovated' || !c.condition ? 'selected' : ''}>Renovated (${cond.renovated}%)</option>
@@ -319,6 +338,8 @@
             ${field('Beds', `comp:${c.id}.beds`, c.beds)}
             ${field('Baths', `comp:${c.id}.baths`, c.baths)}
             ${field('Year', `comp:${c.id}.yearBuilt`, c.yearBuilt)}
+            ${field('Listed date', `comp:${c.id}.listedDate`, c.listedDate, 'date', 'type="date"')}
+            ${field('Pending date', `comp:${c.id}.pendingDate`, c.pendingDate, 'date', 'type="date"')}
             <label class="f" style="grid-column:1/-1">Notes<input data-bind="comp:${c.id}.notes" data-type="text" value="${esc(c.notes || '')}"></label>
           </div>` : ''}
         </div></div>`;
@@ -326,113 +347,90 @@
 
     function arvTab(s) {
       const a = s.arv;
-      const d = s.dealOut;
-      const inp = d.inputs || {};
       const st = s.settings;
-      if (!s.ws.subject) return '<div class="empty"><b>Set a subject property first.</b></div>';
+      const sub = s.ws.subject;
+      if (!sub) return '<div class="empty"><b>Set a subject property first.</b></div>';
+      const sq = CCX.calc.subjSqft(sub);
       const methodName = { weighted: 'Weighted adjusted', adjusted: 'Average adjusted', ppsfMedian: 'Median $/sqft', ppsfAvg: 'Average $/sqft' };
-      const tierOpts = st.rehabTiers.map((t) => `<option value="${t.id}" ${inp.rehabTier === t.id ? 'selected' : ''}>${esc(t.label)} ($${t.perSqft}/sf)</option>`).join('');
-      const cls = (v) => (isNum(v) ? (v >= 0 ? 'pos' : 'neg') : '');
       return `
         <div class="card" style="text-align:center">
           <div class="muted small">Estimated ARV</div>
           <div class="big">${money(a.arv)}</div>
           <div class="small muted">Range ${money(a.low, { short: true })} – ${money(a.high, { short: true })} · ${a.used} comp${a.used === 1 ? '' : 's'}
-            ${isNum(s.ws.subject && CCX.calc.subjSqft(s.ws.subject)) && isNum(a.arv) ? ' · $' + Math.round(a.arv / CCX.calc.subjSqft(s.ws.subject)) + '/sf' : ''}</div>
+            ${isNum(sq) && isNum(a.arv) ? ' · $' + Math.round(a.arv / sq) + '/sf' : ''}</div>
           <div style="margin-top:6px"><span class="badge ${a.confidence.label}">${a.confidence.label} confidence · ${a.confidence.score}</span></div>
           <div class="row" style="justify-content:center;margin-top:8px">
             <select data-bind="settings.arvMethod" data-type="text" style="width:auto">
               ${Object.entries(methodName).map(([k, l]) => `<option value="${k}" ${st.arvMethod === k ? 'selected' : ''}>${l}${isNum(a.byMethod[k]) ? ' — ' + money(a.byMethod[k], { short: true }) : ''}</option>`).join('')}
             </select>
           </div>
+          ${isNum(a.listPrice) && isNum(a.arv) ? `<div class="small" style="margin-top:8px">List price ${money(a.listPrice)} = <b>${pct(a.listPct, 0)}</b> of ARV</div>` : ''}
         </div>
         ${a.warnings.map((w) => `<div class="warn">${esc(w)}</div>`).join('')}
-        ${a.used ? `<details class="card"><summary>Adjustment grid</summary>
-          <table style="margin-top:6px"><tr><th>#</th><th>Sale</th><th>Sqft</th><th>Bd/Ba</th><th>Cond.</th><th>Adjusted</th><th>Wt</th></tr>
-          ${a.comps.map((x, i) => `<tr style="${x.include ? '' : 'opacity:.45'}"><td>${i + 1}</td><td>${money(x.price, { short: true })}</td>
-            <td>${money(x.adj.sqft, { short: true })}</td><td>${money(x.adj.beds + x.adj.baths, { short: true })}</td><td>${money(x.adj.condition, { short: true })}</td>
-            <td><b>${money(x.adjusted, { short: true })}</b></td><td>${x.include ? pct(x.weight, 0) : '—'}</td></tr>`).join('')}
-          </table>
-          <div class="small muted" style="margin-top:4px">Sqft adj ${money(a.sqftRate)}/sf · bed ${money(st.bedAdj)} · bath ${money(st.bathAdj)}. Change in Dashboard → Settings.</div>
-        </details>` : ''}
-        <div class="card">
-          <div class="h">Deal inputs</div>
+        ${a.used ? `<div class="card">
+          <div class="h">Days on market — chosen comps</div>
           <div class="grid2">
-            ${field('Purchase / offer price', 'deal.purchasePrice', inp.purchasePrice)}
-            <label class="f">Rehab
-              <select data-bind="deal.rehabMode" data-type="text"><option value="tier" ${inp.rehabMode !== 'manual' ? 'selected' : ''}>By tier ($/sqft)</option><option value="manual" ${inp.rehabMode === 'manual' ? 'selected' : ''}>Manual amount</option></select></label>
-            ${inp.rehabMode === 'manual' ? field('Rehab amount', 'deal.rehabManual', inp.rehabManual) : `<label class="f">Rehab tier<select data-bind="deal.rehabTier" data-type="text">${tierOpts}</select></label>`}
-            ${field('MAO rule %', 'deal.maoPct', inp.maoPct)}
-            ${field('Wholesale fee', 'deal.wholesaleFee', inp.wholesaleFee)}
-            ${field('Holding months', 'deal.holdingMonths', inp.holdingMonths)}
-            ${field('Holding $/month', 'deal.holdingMonthly', inp.holdingMonthly)}
-            ${field('Buy closing %', 'deal.buyClosingPct', inp.buyClosingPct)}
-            ${field('Sell closing %', 'deal.sellClosingPct', inp.sellClosingPct)}
-            ${field('Agent commission %', 'deal.agentPct', inp.agentPct)}
+            <div class="stat"><span class="v">${dd(a.dom.avgDom)}</span><span class="k">Avg DOM (list → sold)${a.dom.domCount ? ` · ${a.dom.domCount} of ${a.used}` : ''}</span></div>
+            <div class="stat"><span class="v">${dd(a.dom.avgDaysToPending)}</span><span class="k">Avg days to pending${a.dom.dtpCount ? ` · ${a.dom.dtpCount} of ${a.used}` : ''}</span></div>
           </div>
+          ${s.historyBusy ? '<div class="small muted" style="margin-top:6px">Loading listing history for comps…</div>' : ''}
         </div>
-        <div class="card">
-          <div class="h">Flip / wholesale</div>
-          <div class="kv"><span>Rehab estimate</span><b>${money(d.rehab)}</b></div>
-          <div class="kv"><span>MAO (${inp.maoPct}% × ARV − rehab)</span><b>${money(d.mao)}</b></div>
-          <div class="kv"><span>MAO after wholesale fee</span><b>${money(d.maoAfterFee)}</b></div>
-          <div class="kv"><span>Offer vs MAO</span><b class="${cls(d.spreadToMao)}">${money(d.spreadToMao)}</b></div>
-          <div class="kv"><span>Offer as % of ARV</span><b>${pct(d.pctOfArv)}</b></div>
-          <div class="kv"><span>Holding + closing + selling</span><b>${money((d.holding || 0) + (d.buyClosing || 0) + (d.selling || 0))}</b></div>
-          <div class="kv"><span>Projected flip profit</span><b class="${cls(d.profit)}">${money(d.profit)}</b></div>
-          <div class="kv"><span>ROI</span><b class="${cls(d.roi)}">${pct(d.roi)}</b></div>
-        </div>
-        <div class="card">
-          <div class="h">Rental / BRRRR</div>
-          <div class="grid">
-            ${field('Rent / mo', 'deal.rent', inp.rent)}
-            ${field('Expenses %', 'deal.expensePct', inp.expensePct)}
-            ${field('Refi LTV %', 'deal.refiLtvPct', inp.refiLtvPct)}
-          </div>
-          <div class="kv" style="margin-top:6px"><span>NOI / year</span><b>${money(d.noi)}</b></div>
-          <div class="kv"><span>Cap rate (all-in)</span><b>${pct(d.capRate)}</b></div>
-          <div class="kv"><span>Refi loan @ ${inp.refiLtvPct}% ARV</span><b>${money(d.refiLoan)}</b></div>
-          <div class="kv"><span>Cash left in deal</span><b class="${cls(isNum(d.cashLeftIn) ? -d.cashLeftIn : null)}">${money(d.cashLeftIn)}</b></div>
-          <div class="kv"><span>Cash-on-cash (before debt service)</span><b>${d.allCashOut ? "∞ (≈ all cash out)" : pct(d.cashOnCash)}</b></div>
-        </div>
-        <div class="row"><span class="sp"></span><button class="btn p" data-act="tab" data-tab="deals">Save deal →</button></div>`;
+        <div class="card"><div class="h">Comp weighting</div>
+          <table><tr><th>#</th><th>Sale</th><th>Net adj</th><th>Adjusted</th><th>DOM</th><th>Pend</th><th>Wt</th></tr>
+          ${a.comps.map((x, i) => `<tr style="${x.include ? '' : 'opacity:.45'}"><td>${i + 1}</td><td>${money(x.price, { short: true })}</td>
+            <td>${money(x.net, { short: true })}</td><td><b>${money(x.adjusted, { short: true })}</b></td>
+            <td class="${x.longDom ? 'neg' : ''}">${dd(x.dom)}</td><td class="${x.longDom ? 'neg' : ''}">${dd(x.daysToPending)}</td>
+            <td>${x.include ? pct(x.weight, 0) : '—'}</td></tr>`).join('')}
+          </table>
+          <details><summary>Adjustment detail</summary>
+            <table style="margin-top:6px"><tr><th>#</th><th>Sqft</th><th>Beds</th><th>Baths</th><th>Cond.</th><th>Gross</th></tr>
+            ${a.comps.map((x, i) => `<tr style="${x.include ? '' : 'opacity:.45'}"><td>${i + 1}</td><td>${money(x.adj.sqft, { short: true })}</td><td>${money(x.adj.beds, { short: true })}</td>
+              <td>${money(x.adj.baths, { short: true })}</td><td>${money(x.adj.condition, { short: true })}</td><td>${pct(x.grossPct, 0)}</td></tr>`).join('')}
+            </table>
+            <div class="small muted" style="margin-top:4px">Sqft adj ${money(a.sqftRate)}/sf · bed ${money(st.bedAdj)} · bath ${money(st.bathAdj)}. Change in Dashboard → Settings.</div>
+          </details>
+        </div>` : ''}
+        <div class="row"><span class="sp"></span><button class="btn p" data-act="tab" data-tab="deals">Save report →</button></div>`;
     }
 
     function dealsTab(s) {
       const cur = s.deals.find((d) => d.id === s.ws.dealId);
       const statusOpts = (sel) => CCX.store.DEAL_STATUSES.map((x) => `<option ${x === sel ? 'selected' : ''}>${x}</option>`).join('');
+      const list = ui.statusFilter ? s.deals.filter((d) => d.status === ui.statusFilter) : s.deals;
       return `
         <div class="card">
-          <div class="h">${cur ? 'Update saved deal' : 'Save this deal'}</div>
+          <div class="h">${cur ? 'Update saved report' : 'Save ARV report'}</div>
           ${!s.ws.subject ? '<div class="warn">Set a subject property first.</div>' : `
-          <label class="f">Deal name<input data-save="name" value="${esc((cur && cur.name) || s.ws.subject.address || '')}"></label>
+          <label class="f">Name<input data-save="name" value="${esc((cur && cur.name) || s.ws.subject.address || '')}"></label>
           <div class="grid2" style="margin-top:6px">
-            <label class="f">Status<select data-save="status">${statusOpts((cur && cur.status) || 'Lead')}</select></label>
-            <label class="f">Summary<input disabled value="ARV ${money(s.arv.arv, { short: true })} · MAO ${money(s.dealOut.mao, { short: true })}"></label>
+            <label class="f">Status<select data-save="status">${statusOpts((cur && cur.status) || 'Underwriting')}</select></label>
+            <label class="f">ARV<input disabled value="${money(s.arv.arv)} · ${s.arv.used} comps"></label>
           </div>
-          <label class="f" style="margin-top:6px">Notes<textarea data-save="notes">${esc((cur && cur.notes) || '')}</textarea></label>
+          <label class="f" style="margin-top:6px">Notes<textarea data-save="notes" placeholder="Condition, comp reasoning, seller info…">${esc((cur && cur.notes) || '')}</textarea></label>
           <div class="row" style="margin-top:8px">
-            <button class="btn p" data-act="saveDeal">${cur ? 'Update deal' : 'Save deal + comp report'}</button>
+            <button class="btn p" data-act="saveDeal">${cur ? 'Update report' : 'Save report'}</button>
             ${cur ? '<button class="btn" data-act="saveDealNew">Save as new</button>' : ''}
             <span class="sp"></span>
-            ${cur ? `<button class="btn sm" data-act="report" data-id="${cur.id}">📄 Report</button>` : ''}
+            ${cur ? `<button class="btn sm" data-act="report" data-id="${cur.id}">📄 Comp report</button>` : ''}
           </div>`}
         </div>
-        <div class="row" style="margin-bottom:8px"><div class="h" style="margin:0">Saved deals (${s.deals.length})</div><span class="sp"></span>
-          <button class="btn sm" data-act="newWorkspace">＋ New analysis</button>
+        <div class="row" style="margin-bottom:8px"><div class="h" style="margin:0">Saved</div>
+          <select data-act-change="statusFilter" style="width:auto;padding:3px 4px"><option value="">All</option>${CCX.store.DEAL_STATUSES.map((x) => `<option ${ui.statusFilter === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+          <span class="sp"></span>
+          <button class="btn sm" data-act="newWorkspace">＋ New</button>
           <button class="btn sm b" data-act="dashboard">Dashboard ↗</button></div>
-        ${s.deals.length === 0 ? '<div class="empty small">No saved deals yet.</div>' : ''}
-        ${s.deals.slice(0, 15).map((d) => `
+        ${list.length === 0 ? '<div class="empty small">No saved reports yet.</div>' : ''}
+        ${list.slice(0, 20).map((d) => { const m = d.summary || {}; return `
           <div class="deal ${d.id === s.ws.dealId ? 'cur-deal' : ''}">
-            <div class="row" style="flex-wrap:nowrap"><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.name)}</b><span class="badge" style="background:#f1f5f9">${esc(d.status)}</span></div>
-            <div class="small muted">ARV ${money(d.summary && d.summary.arv, { short: true })} · MAO ${money(d.summary && d.summary.mao, { short: true })} · ${(d.comps || []).length} comps · ${date(d.updatedAt)}</div>
+            <div class="row" style="flex-wrap:nowrap"><b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(d.name)}</b><span class="badge ${d.status === 'Offered' ? 'High' : ''}" style="${d.status === 'Offered' ? '' : 'background:#f1f5f9'}">${esc(d.status)}</span></div>
+            <div class="small muted">ARV ${money(m.arv, { short: true })}${isNum(m.listPct) ? ` · list ${pct(m.listPct, 0)} of ARV` : ''} · ${(d.comps || []).length} comps${isNum(m.avgDom) ? ` · avg DOM ${Math.round(m.avgDom)}d` : ''} · ${date(d.updatedAt)}</div>
             <div class="row" style="margin-top:4px">
               <button class="btn sm" data-act="loadDeal" data-id="${d.id}" ${d.id === s.ws.dealId ? 'disabled' : ''}>${d.id === s.ws.dealId ? 'Loaded' : 'Load'}</button>
               <button class="btn sm" data-act="report" data-id="${d.id}">📄 Report</button>
               <span class="sp"></span>
               <button class="btn sm" data-act="deleteDeal" data-id="${d.id}" style="color:#b91c1c">Delete</button>
             </div>
-          </div>`).join('')}`;
+          </div>`; }).join('')}`;
     }
 
     const toastHtml = () =>
@@ -487,11 +485,12 @@
             toast(`Saved “${d.name}”`);
             break;
           }
-          case 'loadDeal': await ctrl.loadDeal(id); ui.tab = 'arv'; toast('Deal loaded'); break;
-          case 'deleteDeal': if (confirm('Delete this saved deal?')) { await ctrl.deleteDeal(id); toast('Deal deleted'); } break;
+          case 'loadDeal': await ctrl.loadDeal(id); ui.tab = 'arv'; toast('Report loaded'); break;
+          case 'retryHistory': e.preventDefault(); ctrl.retryHistory(id); break;
+          case 'deleteDeal': if (confirm('Delete this saved report?')) { await ctrl.deleteDeal(id); toast('Report deleted'); } break;
           case 'report': ctrl.openDashboard(`report=${id}`); break;
           case 'dashboard': ctrl.openDashboard(''); break;
-          case 'newWorkspace': if (confirm('Start a new blank analysis? (Unsaved changes are lost.)')) await ctrl.newWorkspace(); ui.tab = 'subject'; render(); break;
+          case 'newWorkspace': if (confirm('Start a new blank ARV analysis? (Unsaved changes are lost.)')) await ctrl.newWorkspace(); ui.tab = 'subject'; render(); break;
         }
       } catch (err) {
         toast(err.message || String(err));
@@ -501,6 +500,7 @@
 
     shadow.addEventListener('change', async (e) => {
       const el = e.target;
+      if (el.dataset && el.dataset.actChange === 'statusFilter') { ui.statusFilter = el.value || null; render(); return; }
       const bind = el.dataset && el.dataset.bind;
       if (!bind) return;
       const type = el.dataset.type;
